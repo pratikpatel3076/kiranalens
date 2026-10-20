@@ -1,7 +1,11 @@
 import "dotenv/config";
+import crypto from "node:crypto";
+import path from "node:path";
 import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
+import multer from "multer";
+import { parse as parseCsv } from "csv-parse/sync";
 import { generateStoreData } from "./dataGenerator.js";
 import { scoreStore } from "./scoring.js";
 import Store from "./models/Store.js";
@@ -10,11 +14,38 @@ import StoreScore from "./models/StoreScore.js";
 const app = express();
 app.use(cors());
 app.use(express.json());
+app.use(express.static(path.join(process.cwd(), "..")));
 
 const SCORE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const MIN_VALID_ROWS = 30;
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
 
 const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/kiranalens";
 const PORT = process.env.PORT || 4000;
+
+function parseCsvDate(value) {
+  if (value == null || String(value).trim() === "") return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatDate(d) {
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function toNumberOrNull(value) {
+  const v = value == null ? "" : String(value).trim();
+  if (v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
 
 // Lightweight fingerprint of the data a score depends on, so the cache
 // can detect "transactions changed" without deep-comparing full docs.
@@ -66,6 +97,88 @@ app.post("/api/stores/generate", async (req, res, next) => {
       restocks: data.restocks,
     });
     res.json({ storeId: data.storeId, storeName: data.storeName });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/stores/upload", upload.single("csv"), async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: "Missing CSV file (field 'csv')" });
+
+    let records;
+    try {
+      records = parseCsv(req.file.buffer.toString("utf8"), {
+        columns: true,
+        bom: true,
+        skip_empty_lines: true,
+        relax_column_count: true,
+        trim: true,
+      });
+    } catch {
+      return res.status(422).json({ error: "Invalid CSV", validRows: 0, skippedRows: 0 });
+    }
+
+    const transactions = [];
+    const restocks = [];
+    let skippedRows = 0;
+
+    for (const rawRow of records) {
+      const row = {};
+      for (const [key, value] of Object.entries(rawRow)) {
+        row[key.trim().toLowerCase()] = value == null ? "" : String(value).trim();
+      }
+
+      const date = parseCsvDate(row.date);
+      const upiAmount = toNumberOrNull(row.upi_amount);
+      const cashAmount = toNumberOrNull(row.cash_amount);
+      const upiTxnCount = toNumberOrNull(row.upi_txn_count);
+      const cashTxnCount = toNumberOrNull(row.cash_txn_count);
+      const restockValue = toNumberOrNull(row.restock_value) ?? 0;
+
+      const valid =
+        date !== null &&
+        upiAmount !== null && upiAmount >= 0 &&
+        cashAmount !== null && cashAmount >= 0 &&
+        upiTxnCount !== null && Number.isInteger(upiTxnCount) && upiTxnCount >= 0 &&
+        cashTxnCount !== null && Number.isInteger(cashTxnCount) && cashTxnCount >= 0 &&
+        restockValue >= 0;
+
+      if (!valid) {
+        skippedRows++;
+        continue;
+      }
+
+      const dateStr = formatDate(date);
+      transactions.push({
+        date: dateStr,
+        upiAmount,
+        cashAmount,
+        totalAmount: upiAmount + cashAmount,
+        upiTxnCount,
+        cashTxnCount,
+      });
+      if (restockValue > 0) {
+        restocks.push({ date: dateStr, restockValue });
+      }
+    }
+
+    const validRows = transactions.length;
+    if (validRows < MIN_VALID_ROWS) {
+      return res.status(422).json({ error: "Not enough valid data", validRows, skippedRows });
+    }
+
+    const storeId = crypto.randomUUID();
+    const storeName = req.body.storeName || "Uploaded Store";
+    await Store.create({
+      storeId,
+      storeName,
+      generatedAt: new Date(),
+      transactions,
+      restocks,
+    });
+
+    res.status(201).json({ storeId, storeName, validRows, skippedRows });
   } catch (err) {
     next(err);
   }
@@ -125,6 +238,10 @@ app.get("/api/stores/:id/score", async (req, res, next) => {
 });
 
 app.use((err, _req, res, _next) => {
+  if (err instanceof multer.MulterError) {
+    const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+    return res.status(status).json({ error: `Upload error: ${err.message}` });
+  }
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
 });
