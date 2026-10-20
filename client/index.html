@@ -82,6 +82,24 @@
   .tabs { display: flex; gap: 8px; margin-bottom: 20px; }
   .tab { padding: 8px 16px; border-radius: 8px; cursor: pointer; font-size: 14px; color: var(--muted); }
   .tab.active { background: var(--panel-2); color: var(--text); }
+  .drop-zone {
+    border: 2px dashed var(--border);
+    border-radius: 8px;
+    padding: 32px 16px;
+    text-align: center;
+    cursor: pointer;
+    color: var(--text);
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .drop-zone.drop-active { border-color: var(--accent); background: rgba(76, 141, 255, 0.08); }
+  .drop-zone input[type="file"] { display: none; }
+  .helper { font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .helper a { color: var(--accent); text-decoration: none; }
+  .helper a:hover { text-decoration: underline; }
+  .status-bar { margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 14px; }
+  .status-success { background: rgba(53, 201, 143, 0.15); color: var(--green); }
+  .status-error { background: rgba(239, 91, 91, 0.15); color: var(--red); }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
   .pitch-section { margin-bottom: 18px; }
   .pitch-section h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; }
   @media (max-width: 800px) { .grid-2 { grid-template-columns: 1fr; } }
@@ -90,8 +108,9 @@
 <body>
 <div id="root"></div>
 <script type="text/babel" data-presets="react">
-const { useState, useEffect, useMemo } = React;
-const API = "http://localhost:4000/api";
+const { useState, useEffect, useMemo, useRef } = React;
+const ORIGIN = "http://localhost:4000";
+const API = `${ORIGIN}/api`;
 
 function LineChart({ points, width = 640, height = 180, color = "#4c8dff" }) {
   if (!points || points.length === 0) return null;
@@ -129,6 +148,13 @@ function Dashboard() {
   const [tab, setTab] = useState("dashboard");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [storeName, setStoreName] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState(null);
+  const [dragActive, setDragActive] = useState(false);
+  const dragDepth = useRef(0);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     fetch(`${API}/stores`)
@@ -180,6 +206,53 @@ function Dashboard() {
       });
   }
 
+  function handleFile(file) {
+    if (file && file.name.toLowerCase().endsWith(".csv")) {
+      setSelectedFile(file);
+      setUploadStatus(null);
+    } else {
+      setSelectedFile(null);
+      setUploadStatus({ type: "error", message: "Please select a .csv file" });
+    }
+  }
+
+  function analyseStore() {
+    if (!selectedFile || uploading) return;
+    setUploading(true);
+    setUploadStatus(null);
+
+    const form = new FormData();
+    form.append("csv", selectedFile);
+    form.append("storeName", storeName.trim());
+
+    fetch(`${API}/stores/upload`, { method: "POST", body: form })
+      .then(async (r) => {
+        let data = null;
+        try {
+          data = await r.json();
+        } catch {}
+        if (r.status === 201 && data && data.storeId) {
+          setUploadStatus({
+            type: "success",
+            message: `✓ Store analysed — ${data.validRows} rows processed, ${data.skippedRows} rows skipped`,
+          });
+          setStores((prev) =>
+            prev.some((s) => s.storeId === data.storeId) ? prev : [...prev, { storeId: data.storeId, storeName: data.storeName }]
+          );
+          setTimeout(() => {
+            setTab("dashboard");
+            setSelectedId(data.storeId);
+          }, 1500);
+        } else if (r.status === 422 && data) {
+          setUploadStatus({ type: "error", message: data.error || "Upload failed" });
+        } else {
+          setUploadStatus({ type: "error", message: "Upload failed — check the server is running" });
+        }
+      })
+      .catch(() => setUploadStatus({ type: "error", message: "Upload failed — check the server is running" }))
+      .finally(() => setUploading(false));
+  }
+
   if (error) {
     return (
       <div className="panel" style={{ marginTop: 40 }}>
@@ -215,10 +288,89 @@ function Dashboard() {
         <div className={`tab ${tab === "dashboard" ? "active" : ""}`} onClick={() => setTab("dashboard")}>
           Dashboard
         </div>
+        <div className={`tab ${tab === "upload" ? "active" : ""}`} onClick={() => setTab("upload")}>
+          Upload CSV
+        </div>
         <div className={`tab ${tab === "pitch" ? "active" : ""}`} onClick={() => setTab("pitch")}>
           Pitch Summary
         </div>
       </div>
+
+      {tab === "upload" && (
+        <div className="panel">
+          <h3 style={{ marginTop: 0, fontSize: 14, color: "var(--muted)" }}>
+            Upload a store CSV to analyse
+          </h3>
+
+          <div
+            className={`drop-zone${dragActive ? " drop-active" : ""}`}
+            onClick={() => fileInputRef.current && fileInputRef.current.click()}
+            onDragOver={(e) => e.preventDefault()}
+            onDragEnter={(e) => {
+              e.preventDefault();
+              dragDepth.current++;
+              setDragActive(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              dragDepth.current--;
+              if (dragDepth.current === 0) setDragActive(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              dragDepth.current = 0;
+              setDragActive(false);
+              const file = e.dataTransfer.files && e.dataTransfer.files[0];
+              if (file) handleFile(file);
+            }}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files && e.target.files[0];
+                if (file) handleFile(file);
+              }}
+            />
+            {selectedFile ? (
+              <strong>{selectedFile.name}</strong>
+            ) : (
+              <span style={{ color: "var(--muted)" }}>Drag &amp; drop a CSV file here, or click to browse</span>
+            )}
+          </div>
+
+          <div className="helper">
+            <a href={`${ORIGIN}/sample_merchant.csv`} download>
+              Download a sample CSV to test the upload
+            </a>
+          </div>
+
+          <input
+            type="text"
+            className="store-select"
+            style={{ width: "100%", marginTop: 14 }}
+            placeholder="e.g. Raju General Store"
+            value={storeName}
+            onChange={(e) => setStoreName(e.target.value)}
+          />
+
+          <button
+            onClick={analyseStore}
+            disabled={!selectedFile || uploading}
+            style={{ marginTop: 14 }}
+          >
+            {uploading ? "Analysing…" : "Analyse Store"}
+          </button>
+
+          {uploadStatus && (
+            <div className={`status-bar status-${uploadStatus.type}`}>
+              {uploadStatus.message}
+            </div>
+          )}
+        </div>
+      )}
 
       {loading && <div style={{ color: "var(--muted)" }}>Loading…</div>}
 
