@@ -27,7 +27,7 @@ const app = express();
 app.use(cors({ origin: process.env.CORS_ORIGIN || "*" }));
 app.use(express.json());
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const clientPath = join(__dirname, "../../client");
+const clientPath = join(__dirname, "../client");
 app.use(express.static(clientPath));
 app.use(express.static(path.join(process.cwd(), "..")));
 
