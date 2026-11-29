@@ -1,5 +1,4 @@
 import "dotenv/config";
-import crypto from "node:crypto";
 import path from "node:path";
 import express from "express";
 import cors from "cors";
@@ -280,23 +279,7 @@ app.get("/api/stores/:id/score", async (req, res, next) => {
     await doc.save();
 
     res.json({
-      storeId: store.storeId,
-      storeName: store.storeName,
-      avgDailySales: result.avgDailySales,
-      avgMonthlyRevenue: result.avgMonthlyRevenue,
-      ruleBasedScore: {
-        score: result.score,
-        recommendation: result.recommendation,
-        suggestedLoanRange: result.suggestedLoanRange,
-        factors: result.factors,
-      },
-      modelScore: {
-        score: modelResult.score,
-        recommendation: modelResult.recommendation,
-        suggestedLoanRange: modelResult.suggestedLoanRange,
-        factors: modelResult.factors,
-        note: MODEL_SCORE_NOTE,
-      },
+      ...scoreResponse(store.storeName, doc),
       latestAlert: alertText || null,
     });
   } catch (err) {

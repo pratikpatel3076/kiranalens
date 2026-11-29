@@ -272,7 +272,6 @@ function Dashboard() {
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
   const fileInputRef = useRef(null);
-  const [uploadError, setUploadError] = useState(null);
   const [narrative, setNarrative] = useState("");
   const [narrativeLoading, setNarrativeLoading] = useState(false);
   const esRef = useRef(null);
@@ -404,26 +403,6 @@ function Dashboard() {
       .finally(() => setUploading(false));
   }
 
-  function uploadFile(file) {
-    if (!file) return;
-    setUploading(true);
-    setUploadError(null);
-    const body = new FormData();
-    body.append("file", file);
-    fetch(`${API}/stores/upload`, { method: "POST", body })
-      .then(async (r) => {
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.error || "Upload failed");
-        return data;
-      })
-      .then((newStore) => {
-        setStores((prev) => [...prev, newStore]);
-        setSelectedId(newStore.storeId);
-      })
-      .catch((e) => setUploadError(e.message))
-      .finally(() => setUploading(false));
-  }
-
   if (error) {
     return (
       <div className="panel" style={{ marginTop: 40 }}>
@@ -459,16 +438,14 @@ function Dashboard() {
           accept=".csv,.json,.pdf"
           style={{ display: "none" }}
           onChange={(e) => {
-            uploadFile(e.target.files[0]);
+            handleFile(e.target.files[0]);
+            setTab("upload");
             e.target.value = "";
           }}
         />
         <button onClick={() => fileInputRef.current.click()} disabled={uploading}>
           {uploading ? "Uploading…" : "Upload export (CSV/JSON/PDF)"}
         </button>
-        {uploadError && (
-          <span style={{ color: "var(--red)", fontSize: 13, maxWidth: 420 }}>{uploadError}</span>
-        )}
       </div>
 
       <div className="tabs">

@@ -1,3 +1,7 @@
+// PhonePe normalizer — not yet implemented.
+// Stub exists to reserve the module path.
+// Add real parsing logic when a PhonePe statement sample is available.
+
 // PhonePe transaction-history CSV normalizer.
 //
 // TODO: fill in matches()/normalize() against a REAL PhonePe export.
