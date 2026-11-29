@@ -31,30 +31,9 @@ app.use(express.static(clientPath));
 app.use(express.static(path.join(process.cwd(), "..")));
 
 const SCORE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
-const MIN_VALID_ROWS = 30;
 
 const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/kiranalens";
 const PORT = process.env.PORT || 4000;
-
-function parseCsvDate(value) {
-  if (value == null || String(value).trim() === "") return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-function formatDate(d) {
-  const y = d.getUTCFullYear();
-  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(d.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-function toNumberOrNull(value) {
-  const v = value == null ? "" : String(value).trim();
-  if (v === "") return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
 
 // Lightweight fingerprint of the data a score depends on, so the cache
 // can detect "transactions changed" without deep-comparing full docs.
