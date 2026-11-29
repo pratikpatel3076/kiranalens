@@ -1,11 +1,6 @@
 # KiranaLens
 
-> **Razorpay AI Buildathon — AI Risk Manager track**
-
-AI-powered cash-flow credit underwriting for kirana (small Indian retail) stores.
-Scores lending risk from UPI + cash transaction patterns instead of formal credit history,
-generates streaming AI narratives for lenders and store owners via Groq, and alerts
-when a store's financial health degrades — no formal credit history required.
+KiranaLens is an AI-powered cash-flow credit underwriting tool for kirana (small Indian retail) stores. It scores lending risk from UPI and cash transaction patterns instead of formal credit history, streams AI narratives for lenders and store owners via Groq, and alerts when a store's financial health degrades.
 
 ![AI narrative streaming live](docs/demo.png)
 
@@ -24,7 +19,7 @@ when a store's financial health degrades — no formal credit history required.
 | Backend | Node.js + Express (ESM), Mongoose + MongoDB |
 | ML | In-process logistic regression trained on synthetic stores at boot |
 | AI | Groq API — openai/gpt-oss-120b — streaming SSE |
-| Frontend | Single-file React dashboard (CDN, no build step) |
+| Frontend | Single-file React dashboard (CDN); served statically by Express in production |
 | Infra | Docker Compose (Express + mongo:7) |
 
 ## Run it
@@ -40,7 +35,7 @@ docker-compose up --build
 GROQ_API_KEY=your_groq_key_here docker-compose up --build
 ```
 
-Then open `client/index.html` in a browser. Three stores are seeded automatically on first boot.
+Then open `http://localhost:4000` in a browser. Three stores are seeded automatically on first boot.
 
 ### Local dev (without Docker)
 
@@ -51,7 +46,7 @@ npm install
 npm start               # http://localhost:4000
 ```
 
-Then open `client/index.html` directly in a browser.
+For local dev without Docker, open `client/index.html` directly in a browser while the server runs on :4000.
 
 ## API
 
@@ -63,6 +58,7 @@ Then open `client/index.html` directly in a browser.
 | GET | `/api/stores/:id` | Raw transaction data |
 | GET | `/api/stores/:id/score` | Dual score — rule-based + ML model |
 | GET | `/api/stores/:id/narrative` | SSE stream — AI credit narrative via Groq |
+| GET | `/health` | Service status, MongoDB connection state, uptime |
 
 ### Upload formats supported
 
@@ -103,7 +99,7 @@ Five hand-tuned factors, 0–100 total:
 | Resilience to disruptions | 0–20 | Frequency of severe low-sales days |
 | Inventory/restock consistency | 0–10 | Regularity of restock intervals |
 
-Every factor score is answerable in one sentence — designed for explainability in a judge/underwriter context.
+Every factor score is answerable in one sentence — designed to be explainable to both lenders and store owners.
 
 ### Model-based (learned pattern)
 
@@ -123,23 +119,40 @@ Suggested loan range is sized off estimated monthly revenue.
 
 ```
 kiranalens/
-  server/
-    models/
-      Store.js          Mongoose schema — store profile, transactions[], restocks[]
-      StoreScore.js     Mongoose schema — cached scores, history[], latestAlert
-    dataGenerator.js    Synthetic daily UPI+cash transactions with seasonal/weekly patterns
-    scoring.js          Rule-based scoring (exports computeFeatures for ML reuse)
-    ml/
-      model.js          Logistic regression — trained at boot, independent of rule engine
-    ai/
-      narrative.js      Groq streaming SSE narrative (buildPrompt, streamNarrative)
-      alert.js          Groq alert generation when score drops 8+ points
-    normalizers/
-      index.js          CSV/JSON upload router — header detection + daily aggregation
-      gpay.js           Google Pay PDF parser (pdfjs-dist, geometric table reconstruction)
-    index.js            Express API — all routes, MongoDB connect, ML training at boot
+  Dockerfile              root-level build for Railway / Render / Docker
+  railway.json            Railway one-click deploy config
+  docker-compose.yml      local full-stack dev (Express + mongo:7)
   client/
-    index.html          React dashboard — Dashboard / Pitch Summary / AI Analysis tabs
-  docker-compose.yml    Express + mongo:7, GROQ_API_KEY wired from host environment
-  .env.example          Environment variable template
+    index.html            React dashboard — Dashboard / Upload / Store Report / AI Analysis tabs
+  server/
+    Dockerfile            server-only local build
+    .env.example          environment variable template
+    models/               Store.js, StoreScore.js — Mongoose schemas
+    dataGenerator.js      synthetic daily UPI+cash transactions
+    scoring.js            rule-based scoring engine
+    ml/model.js           logistic regression trained at boot
+    ai/narrative.js       Groq streaming SSE narrative
+    ai/alert.js           Groq alert generation on score drops
+    normalizers/          CSV/JSON upload router + GPay PDF parser
+    index.js              Express API, static client serving, MongoDB connect
 ```
+
+## Deployment
+
+### Railway
+1. Push this repo to GitHub.
+2. Create a new Railway project → Deploy from GitHub repo.
+3. Set these environment variables in Railway's dashboard:
+   - GROQ_API_KEY — your Groq API key
+   - MONGO_URI — your MongoDB Atlas connection string
+4. Railway auto-detects railway.json and uses the root Dockerfile.
+5. The /health endpoint is used for health checks.
+
+### Render
+1. Create a new Web Service → connect your GitHub repo.
+2. Set Build Command: docker build -t kiranalens .
+3. Set Start Command: docker run -p 4000:4000 kiranalens
+4. Add environment variables: GROQ_API_KEY and MONGO_URI (Atlas).
+
+### MongoDB Atlas (required for both)
+Create a free M0 cluster at mongodb.com/atlas. Use the connection string as MONGO_URI.

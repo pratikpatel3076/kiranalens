@@ -15,6 +15,8 @@ import Store from "./models/Store.js";
 import StoreScore from "./models/StoreScore.js";
 import { normalizeRows, aggregateDaily, UploadError } from "./normalizers/index.js";
 import { gpay } from "./normalizers/gpay.js";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -22,8 +24,11 @@ const upload = multer({
 });
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: process.env.CORS_ORIGIN || "*" }));
 app.use(express.json());
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const clientPath = join(__dirname, "../../client");
+app.use(express.static(clientPath));
 app.use(express.static(path.join(process.cwd(), "..")));
 
 const SCORE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -331,6 +336,18 @@ app.get("/api/stores/:id/narrative", async (req, res, next) => {
   } catch (err) {
     if (!res.headersSent) next(err);
   }
+});
+
+app.get("/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    db: mongoose.connection.readyState === 1 ? "connected" : "disconnected",
+    uptime: Math.floor(process.uptime()),
+  });
+});
+
+app.get("*", (_req, res) => {
+  res.sendFile(join(clientPath, "index.html"));
 });
 
 app.use((err, _req, res, _next) => {

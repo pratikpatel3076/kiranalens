@@ -169,7 +169,9 @@
 <div id="root"></div>
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useMemo, useRef } = React;
-const API = "http://localhost:4000/api";
+const API = window.location.protocol === "file:"
+  ? "http://localhost:4000/api"
+  : "/api";
 
 function LineChart({ points, width = 640, height = 180, color = "#4c8dff" }) {
   if (!points || points.length === 0) return null;
@@ -477,7 +479,7 @@ function Dashboard() {
           Upload CSV/JSON/PDF
         </div>
         <div className={`tab ${tab === "pitch" ? "active" : ""}`} onClick={() => setTab("pitch")}>
-          Pitch Summary
+          Store Report
         </div>
         <div className={`tab ${tab === "ai" ? "active" : ""}`} onClick={() => setTab("ai")}>
           AI Analysis {narrative && <span style={{ color: "var(--green)", marginLeft: 4 }}>●</span>}

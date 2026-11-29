@@ -1,7 +1,7 @@
 // scoring.js
 // Explainable rule-based credit risk scoring for kirana stores.
 // Every factor contributes a labeled point delta so the dashboard/pitch
-// screen can show "why this score" — a judge/underwriter requirement.
+// screen can show "why this score" — designed to be explainable to both lenders and store owners.
 
 function mean(arr) {
   return arr.reduce((a, b) => a + b, 0) / (arr.length || 1);
