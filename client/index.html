@@ -102,15 +102,74 @@
   button:disabled { opacity: 0.6; cursor: not-allowed; }
   .pitch-section { margin-bottom: 18px; }
   .pitch-section h3 { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; }
-  @media (max-width: 800px) { .grid-2 { grid-template-columns: 1fr; } }
+  .score-card { flex: 1 1 280px; text-align: center; }
+  .score-kind { font-size: 13px; font-weight: 700; margin-bottom: 2px; }
+  .score-desc { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.45; min-height: 36px; }
+  .score-note {
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: rgba(232, 179, 57, 0.12);
+    border: 1px solid rgba(232, 179, 57, 0.45);
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--amber);
+    line-height: 1.5;
+    text-align: left;
+  }
+  .breakdown-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .breakdown-col h4 { margin: 0 0 12px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  @media (max-width: 800px) {
+    .grid-2 { grid-template-columns: 1fr; }
+    .breakdown-grid { grid-template-columns: 1fr; }
+  }
+  .narrative-box {
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--text);
+}
+.narrative-box h2 {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  margin: 22px 0 8px;
+  font-weight: 700;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+.narrative-box ol {
+  padding-left: 18px;
+  color: var(--muted);
+  line-height: 1.9;
+}
+.cursor-blink {
+  display: inline-block;
+  width: 2px;
+  height: 13px;
+  background: var(--accent);
+  margin-left: 2px;
+  animation: blink 1s step-end infinite;
+  vertical-align: middle;
+}
+@keyframes blink { 50% { opacity: 0; } }
+.alert-banner {
+  background: rgba(239,91,91,0.08);
+  border: 1px solid rgba(239,91,91,0.35);
+  border-radius: 10px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: var(--red);
+  line-height: 1.6;
+}
 </style>
 </head>
 <body>
 <div id="root"></div>
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useMemo, useRef } = React;
-const ORIGIN = "http://localhost:4000";
-const API = `${ORIGIN}/api`;
+const API = "http://localhost:4000/api";
 
 function LineChart({ points, width = 640, height = 180, color = "#4c8dff" }) {
   if (!points || points.length === 0) return null;
@@ -140,9 +199,65 @@ function ScoreColor(score) {
   return "var(--red)";
 }
 
+function ScoreCard({ kind, kindColor, description, data, note }) {
+  if (!data) return null;
+  return (
+    <div className="panel score-card">
+      <div className="score-kind" style={{ color: kindColor }}>{kind}</div>
+      <div className="score-badge" style={{ color: ScoreColor(data.score) }}>
+        {data.score}
+        <span style={{ fontSize: 16, color: "var(--muted)" }}>/100</span>
+      </div>
+      <div className={`rec-pill rec-${data.recommendation}`}>{data.recommendation}</div>
+      <div className="score-desc">{description}</div>
+      {note && <div className="score-note">Note: {note}</div>}
+      <div style={{ fontSize: 13, color: "var(--muted)" }}>
+        Suggested loan range
+        <br />
+        <strong style={{ color: "var(--text)" }}>
+          ₹{data.suggestedLoanRange[0].toLocaleString("en-IN")} – ₹
+          {data.suggestedLoanRange[1].toLocaleString("en-IN")}
+        </strong>
+      </div>
+    </div>
+  );
+}
+
+function FactorList({ factors, score }) {
+  return (
+    <>
+      {factors.map((f) => (
+        <div className="factor" key={f.label}>
+          <div className="factor-label">
+            <span>{f.label}</span>
+            <span>
+              {f.points} / {f.maxPoints} pts
+            </span>
+          </div>
+          <div className="bar-track">
+            <div
+              className="bar-fill"
+              style={{
+                width: `${Math.max(0, (f.points / f.maxPoints) * 100)}%`,
+                background: ScoreColor(score),
+              }}
+            />
+          </div>
+          <div className="factor-detail">{f.detail}</div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+const RULE_LABEL =
+  "Explainable baseline — five hand-tuned factors; every point is answerable in one sentence.";
+const MODEL_LABEL =
+  "Learned pattern — an ML model trained on cash-flow history; factor points are weight-derived approximations of what the model learned.";
+
 function Dashboard() {
   const [stores, setStores] = useState([]);
-  const [selectedId, setSelectedId] = useState(null);
+  const [selectedId, setSelectedId] = useState("");
   const [storeData, setStoreData] = useState(null);
   const [scoreData, setScoreData] = useState(null);
   const [tab, setTab] = useState("dashboard");
@@ -155,6 +270,43 @@ function Dashboard() {
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
   const fileInputRef = useRef(null);
+  const [uploadError, setUploadError] = useState(null);
+  const [narrative, setNarrative] = useState("");
+  const [narrativeLoading, setNarrativeLoading] = useState(false);
+  const esRef = useRef(null);
+
+  function fetchNarrative() {
+    if (esRef.current) esRef.current.close();
+    setNarrative("");
+    setNarrativeLoading(true);
+    const es = new EventSource(`${API}/stores/${selectedId}/narrative`);
+    esRef.current = es;
+    es.onmessage = (e) => {
+      if (e.data === "[DONE]") {
+        es.close();
+        setNarrativeLoading(false);
+        return;
+      }
+      try {
+        const { text, error } = JSON.parse(e.data);
+        if (error) {
+          setNarrative("Error: " + error);
+          es.close();
+          setNarrativeLoading(false);
+          return;
+        }
+        setNarrative((prev) => prev + text);
+      } catch {}
+    };
+    es.onerror = () => { es.close(); setNarrativeLoading(false); };
+  }
+
+  function renderMarkdown(text) {
+    return text
+      .replace(/^## (.+)$/gm, "<h2>$1</h2>")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/^(\d+\.)/gm, "<br/>$1");
+  }
 
   useEffect(() => {
     fetch(`${API}/stores`)
@@ -207,13 +359,9 @@ function Dashboard() {
   }
 
   function handleFile(file) {
-    if (file && file.name.toLowerCase().endsWith(".csv")) {
-      setSelectedFile(file);
-      setUploadStatus(null);
-    } else {
-      setSelectedFile(null);
-      setUploadStatus({ type: "error", message: "Please select a .csv file" });
-    }
+    if (!file) return;
+    setSelectedFile(file);
+    setUploadStatus(null);
   }
 
   function analyseStore() {
@@ -222,7 +370,7 @@ function Dashboard() {
     setUploadStatus(null);
 
     const form = new FormData();
-    form.append("csv", selectedFile);
+    form.append("file", selectedFile);
     form.append("storeName", storeName.trim());
 
     fetch(`${API}/stores/upload`, { method: "POST", body: form })
@@ -231,10 +379,10 @@ function Dashboard() {
         try {
           data = await r.json();
         } catch {}
-        if (r.status === 201 && data && data.storeId) {
+        if (r.status === 200 && data && data.storeId) {
           setUploadStatus({
             type: "success",
-            message: `✓ Store analysed — ${data.validRows} rows processed, ${data.skippedRows} rows skipped`,
+            message: `✓ Store analysed — ${data.days} days processed`,
           });
           setStores((prev) =>
             prev.some((s) => s.storeId === data.storeId) ? prev : [...prev, { storeId: data.storeId, storeName: data.storeName }]
@@ -243,13 +391,34 @@ function Dashboard() {
             setTab("dashboard");
             setSelectedId(data.storeId);
           }, 1500);
-        } else if (r.status === 422 && data) {
-          setUploadStatus({ type: "error", message: data.error || "Upload failed" });
         } else {
-          setUploadStatus({ type: "error", message: "Upload failed — check the server is running" });
+          setUploadStatus({
+            type: "error",
+            message: (data && data.error) || "Upload failed — check the server is running",
+          });
         }
       })
       .catch(() => setUploadStatus({ type: "error", message: "Upload failed — check the server is running" }))
+      .finally(() => setUploading(false));
+  }
+
+  function uploadFile(file) {
+    if (!file) return;
+    setUploading(true);
+    setUploadError(null);
+    const body = new FormData();
+    body.append("file", file);
+    fetch(`${API}/stores/upload`, { method: "POST", body })
+      .then(async (r) => {
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || "Upload failed");
+        return data;
+      })
+      .then((newStore) => {
+        setStores((prev) => [...prev, newStore]);
+        setSelectedId(newStore.storeId);
+      })
+      .catch((e) => setUploadError(e.message))
       .finally(() => setUploading(false));
   }
 
@@ -282,6 +451,22 @@ function Dashboard() {
           ))}
         </select>
         <button onClick={generateNewStore}>+ Generate test store</button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".csv,.json,.pdf"
+          style={{ display: "none" }}
+          onChange={(e) => {
+            uploadFile(e.target.files[0]);
+            e.target.value = "";
+          }}
+        />
+        <button onClick={() => fileInputRef.current.click()} disabled={uploading}>
+          {uploading ? "Uploading…" : "Upload export (CSV/JSON/PDF)"}
+        </button>
+        {uploadError && (
+          <span style={{ color: "var(--red)", fontSize: 13, maxWidth: 420 }}>{uploadError}</span>
+        )}
       </div>
 
       <div className="tabs">
@@ -289,17 +474,20 @@ function Dashboard() {
           Dashboard
         </div>
         <div className={`tab ${tab === "upload" ? "active" : ""}`} onClick={() => setTab("upload")}>
-          Upload CSV
+          Upload CSV/JSON/PDF
         </div>
         <div className={`tab ${tab === "pitch" ? "active" : ""}`} onClick={() => setTab("pitch")}>
           Pitch Summary
+        </div>
+        <div className={`tab ${tab === "ai" ? "active" : ""}`} onClick={() => setTab("ai")}>
+          AI Analysis {narrative && <span style={{ color: "var(--green)", marginLeft: 4 }}>●</span>}
         </div>
       </div>
 
       {tab === "upload" && (
         <div className="panel">
           <h3 style={{ marginTop: 0, fontSize: 14, color: "var(--muted)" }}>
-            Upload a store CSV to analyse
+            Upload a store export (CSV, JSON, or GPay PDF) to analyse
           </h3>
 
           <div
@@ -327,7 +515,7 @@ function Dashboard() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv"
+              accept=".csv,.json,.pdf"
               hidden
               onChange={(e) => {
                 const file = e.target.files && e.target.files[0];
@@ -337,12 +525,12 @@ function Dashboard() {
             {selectedFile ? (
               <strong>{selectedFile.name}</strong>
             ) : (
-              <span style={{ color: "var(--muted)" }}>Drag &amp; drop a CSV file here, or click to browse</span>
+              <span style={{ color: "var(--muted)" }}>Drag &amp; drop a CSV, JSON, or GPay PDF file here, or click to browse</span>
             )}
           </div>
 
           <div className="helper">
-            <a href={`${ORIGIN}/sample_merchant.csv`} download>
+            <a href="http://localhost:4000/sample_merchant.csv" download>
               Download a sample CSV to test the upload
             </a>
           </div>
@@ -375,68 +563,63 @@ function Dashboard() {
       {loading && <div style={{ color: "var(--muted)" }}>Loading…</div>}
 
       {!loading && storeData && scoreData && tab === "dashboard" && (
-        <div className="grid-2">
-          <div className="panel">
-            <h3 style={{ marginTop: 0, fontSize: 14, color: "var(--muted)" }}>
-              Daily sales — last {storeData.transactions.length} days
-            </h3>
-            <LineChart points={salesSeries} />
-            <div className="row" style={{ marginTop: 16, gap: 32 }}>
-              <div className="stat">
-                <div className="stat-label">Avg daily sales</div>
-                <div className="stat-value">₹{scoreData.avgDailySales.toLocaleString("en-IN")}</div>
-              </div>
-              <div className="stat">
-                <div className="stat-label">Est. monthly revenue</div>
-                <div className="stat-value">₹{scoreData.avgMonthlyRevenue.toLocaleString("en-IN")}</div>
+        <>
+          {scoreData.latestAlert && (
+            <div className="alert-banner">
+              ⚠ Score Alert: {scoreData.latestAlert}
+            </div>
+          )}
+          <div className="grid-2">
+            <div className="panel">
+              <h3 style={{ marginTop: 0, fontSize: 14, color: "var(--muted)" }}>
+                Daily sales — last {storeData.transactions.length} days
+              </h3>
+              <LineChart points={salesSeries} />
+              <div className="row" style={{ marginTop: 16, gap: 32 }}>
+                <div className="stat">
+                  <div className="stat-label">Avg daily sales</div>
+                  <div className="stat-value">₹{scoreData.avgDailySales.toLocaleString("en-IN")}</div>
+                </div>
+                <div className="stat">
+                  <div className="stat-label">Est. monthly revenue</div>
+                  <div className="stat-value">₹{scoreData.avgMonthlyRevenue.toLocaleString("en-IN")}</div>
+                </div>
               </div>
             </div>
+
+            <ScoreCard
+              kind="Rule-based score"
+              kindColor="var(--accent)"
+              description={RULE_LABEL}
+              data={scoreData.ruleBasedScore}
+            />
+            <ScoreCard
+              kind="Model-based score"
+              kindColor="var(--amber)"
+              description={MODEL_LABEL}
+              data={scoreData.modelScore}
+              note={scoreData.modelScore && scoreData.modelScore.note}
+            />
           </div>
 
-          <div className="panel">
-            <div style={{ textAlign: "center" }}>
-              <div className="score-badge" style={{ color: ScoreColor(scoreData.score) }}>
-                {scoreData.score}
-                <span style={{ fontSize: 16, color: "var(--muted)" }}>/100</span>
-              </div>
-              <div className={`rec-pill rec-${scoreData.recommendation}`}>
-                {scoreData.recommendation}
-              </div>
-              <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 10 }}>
-                Suggested loan range
-                <br />
-                <strong style={{ color: "var(--text)" }}>
-                  ₹{scoreData.suggestedLoanRange[0].toLocaleString("en-IN")} – ₹
-                  {scoreData.suggestedLoanRange[1].toLocaleString("en-IN")}
-                </strong>
-              </div>
+          <div className="panel" style={{ marginTop: 16 }}>
+            <h3 style={{ marginTop: 0, fontSize: 14, color: "var(--muted)" }}>Score breakdown — why these scores</h3>
+            <div className="breakdown-grid">
+              {scoreData.ruleBasedScore && (
+                <div className="breakdown-col">
+                  <h4 style={{ color: "var(--accent)" }}>Rule-based — explainable baseline</h4>
+                  <FactorList factors={scoreData.ruleBasedScore.factors} score={scoreData.ruleBasedScore.score} />
+                </div>
+              )}
+              {scoreData.modelScore && (
+                <div className="breakdown-col">
+                  <h4 style={{ color: "var(--amber)" }}>Model-based — learned pattern</h4>
+                  <FactorList factors={scoreData.modelScore.factors} score={scoreData.modelScore.score} />
+                </div>
+              )}
             </div>
           </div>
-
-          <div className="panel" style={{ gridColumn: "1 / -1" }}>
-            <h3 style={{ marginTop: 0, fontSize: 14, color: "var(--muted)" }}>Score breakdown — why this score</h3>
-            {scoreData.factors.map((f) => (
-              <div className="factor" key={f.label}>
-                <div className="factor-label">
-                  <span>{f.label}</span>
-                  <span>
-                    {f.points} / {f.maxPoints} pts
-                  </span>
-                </div>
-                <div className="bar-track">
-                  <div
-                    className="bar-fill"
-                    style={{
-                      width: `${Math.max(0, (f.points / f.maxPoints) * 100)}%`,
-                      background: ScoreColor(scoreData.score),
-                    }}
-                  />
-                </div>
-                <div className="factor-detail">{f.detail}</div>
-              </div>
-            ))}
-          </div>
-        </div>
+        </>
       )}
 
       {!loading && storeData && scoreData && tab === "pitch" && (
@@ -455,31 +638,89 @@ function Dashboard() {
           </div>
           <div className="pitch-section">
             <h3>Risk Score</h3>
-            <div style={{ fontSize: 36, fontWeight: 700, color: ScoreColor(scoreData.score) }}>
-              {scoreData.score}/100 — {scoreData.recommendation}
-            </div>
+            {scoreData.ruleBasedScore && (
+              <div style={{ marginBottom: 10 }}>
+                <div style={{ fontSize: 12, color: "var(--muted)" }}>RULE-BASED — EXPLAINABLE BASELINE</div>
+                <div style={{ fontSize: 36, fontWeight: 700, color: ScoreColor(scoreData.ruleBasedScore.score) }}>
+                  {scoreData.ruleBasedScore.score}/100 — {scoreData.ruleBasedScore.recommendation}
+                </div>
+              </div>
+            )}
+            {scoreData.modelScore && (
+              <div>
+                <div style={{ fontSize: 12, color: "var(--muted)" }}>MODEL-BASED — LEARNED PATTERN</div>
+                <div style={{ fontSize: 36, fontWeight: 700, color: ScoreColor(scoreData.modelScore.score) }}>
+                  {scoreData.modelScore.score}/100 — {scoreData.modelScore.recommendation}
+                </div>
+              </div>
+            )}
           </div>
           <div className="pitch-section">
             <h3>Recommended Lending Action</h3>
             <p style={{ color: "var(--text)" }}>
-              {scoreData.recommendation === "APPROVE" &&
-                `Approve. Suggested exposure ₹${scoreData.suggestedLoanRange[0].toLocaleString("en-IN")}–₹${scoreData.suggestedLoanRange[1].toLocaleString("en-IN")}, sized to ~1.5–3x average monthly revenue.`}
-              {scoreData.recommendation === "REVIEW" &&
-                `Manual review recommended. If approved, cap exposure at ₹${scoreData.suggestedLoanRange[1].toLocaleString("en-IN")}.`}
-              {scoreData.recommendation === "REJECT" &&
+              {scoreData.ruleBasedScore.recommendation === "APPROVE" &&
+                `Approve. Suggested exposure ₹${scoreData.ruleBasedScore.suggestedLoanRange[0].toLocaleString("en-IN")}–₹${scoreData.ruleBasedScore.suggestedLoanRange[1].toLocaleString("en-IN")}, sized to ~1.5–3x average monthly revenue.`}
+              {scoreData.ruleBasedScore.recommendation === "REVIEW" &&
+                `Manual review recommended. If approved, cap exposure at ₹${scoreData.ruleBasedScore.suggestedLoanRange[1].toLocaleString("en-IN")}.`}
+              {scoreData.ruleBasedScore.recommendation === "REJECT" &&
                 `Do not extend unsecured credit at this time. Revisit after 3+ months of stabilized cash flow.`}
             </p>
           </div>
           <div className="pitch-section">
             <h3>Key Factors</h3>
             <ul style={{ color: "var(--muted)", lineHeight: 1.8 }}>
-              {scoreData.factors.map((f) => (
+              {scoreData.ruleBasedScore.factors.map((f) => (
                 <li key={f.label}>
-                  {f.label}: {f.points}/{f.maxPoints} — {f.detail}
+                  Rule-based · {f.label}: {f.points}/{f.maxPoints} — {f.detail}
+                </li>
+              ))}
+              {scoreData.modelScore.factors.map((f) => (
+                <li key={"model-" + f.label}>
+                  Model-based · {f.label}: {f.points}/{f.maxPoints} — {f.detail}
                 </li>
               ))}
             </ul>
           </div>
+        </div>
+      )}
+
+      {!loading && storeData && scoreData && tab === "ai" && (
+        <div className="panel">
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 20,
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>AI Credit Narrative</div>
+              <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                Powered by Groq GPT-OSS · {storeData.storeName}
+              </div>
+            </div>
+            <button onClick={fetchNarrative} disabled={narrativeLoading}>
+              {narrativeLoading ? "Generating…" : narrative ? "Regenerate" : "Generate Analysis"}
+            </button>
+          </div>
+
+          {!narrative && !narrativeLoading && (
+            <div style={{ color: "var(--muted)", fontSize: 14, textAlign: "center", padding: "40px 0" }}>
+              Click "Generate Analysis" to get an AI-powered risk narrative, merchant explanation, and improvement actions.
+            </div>
+          )}
+
+          {(narrative || narrativeLoading) && (
+            <div
+              className="narrative-box"
+              dangerouslySetInnerHTML={{
+                __html:
+                  renderMarkdown(narrative) +
+                  (narrativeLoading ? '<span class="cursor-blink"></span>' : ""),
+              }}
+            />
+          )}
         </div>
       )}
     </div>

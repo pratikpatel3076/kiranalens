@@ -5,11 +5,21 @@ import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
 import multer from "multer";
-import { parse as parseCsv } from "csv-parse/sync";
+import { streamNarrative } from "./ai/narrative.js";
+import { generateAlert } from "./ai/alert.js";
+import { parse as csvParse } from "csv-parse/sync";
 import { generateStoreData } from "./dataGenerator.js";
 import { scoreStore } from "./scoring.js";
+import { trainModel, scoreWithModel, MODEL_SCORE_NOTE } from "./ml/model.js";
 import Store from "./models/Store.js";
 import StoreScore from "./models/StoreScore.js";
+import { normalizeRows, aggregateDaily, UploadError } from "./normalizers/index.js";
+import { gpay } from "./normalizers/gpay.js";
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+});
 
 const app = express();
 app.use(cors());
@@ -18,11 +28,6 @@ app.use(express.static(path.join(process.cwd(), "..")));
 
 const SCORE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 const MIN_VALID_ROWS = 30;
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
-});
 
 const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/kiranalens";
 const PORT = process.env.PORT || 4000;
@@ -102,83 +107,66 @@ app.post("/api/stores/generate", async (req, res, next) => {
   }
 });
 
-app.post("/api/stores/upload", upload.single("csv"), async (req, res, next) => {
+function parseJsonUpload(text) {
+  let parsed;
   try {
-    if (!req.file) return res.status(400).json({ error: "Missing CSV file (field 'csv')" });
+    parsed = JSON.parse(text);
+  } catch {
+    throw new UploadError(400, "Invalid JSON in uploaded file");
+  }
+  const rows = Array.isArray(parsed) ? parsed : parsed.transactions;
+  if (!Array.isArray(rows)) {
+    throw new UploadError(400, 'JSON upload must be an array of daily rows or {"transactions": [...]}');
+  }
+  return aggregateDaily(rows);
+}
 
-    let records;
-    try {
-      records = parseCsv(req.file.buffer.toString("utf8"), {
-        columns: true,
-        bom: true,
-        skip_empty_lines: true,
-        relax_column_count: true,
-        trim: true,
-      });
-    } catch {
-      return res.status(422).json({ error: "Invalid CSV", validRows: 0, skippedRows: 0 });
+function parseCsvUpload(text) {
+  let records;
+  try {
+    records = csvParse(text.trim(), { columns: true, skip_empty_lines: true, trim: true });
+  } catch (err) {
+    throw new UploadError(400, `Could not parse CSV: ${err.message}`);
+  }
+  if (!records.length) throw new UploadError(400, "CSV file contains no data rows");
+  return normalizeRows(Object.keys(records[0]), records);
+}
+
+// Accepts a real UPI/POS export — CSV, JSON, or a Google Pay statement PDF —
+// normalizes it into KiranaLens daily transactions and stores it as a NEW
+// store. CSV is routed by header detection (normalizers/); GPay PDFs get a
+// dedicated extractor.
+app.post("/api/stores/upload", upload.single("file"), async (req, res, next) => {
+  try {
+    if (!req.file) throw new UploadError(400, 'Multipart file field "file" is required');
+
+    const text = req.file.buffer.toString("utf8");
+    const isJson =
+      /\.json$/i.test(req.file.originalname) || String(req.file.mimetype || "").includes("json");
+
+    let transactions;
+    let uploadStats = {};
+    if (gpay.matchesFilename(req.file.originalname, req.file.mimetype)) {
+      ({ transactions, ...uploadStats } = await gpay.normalizeFromPdf(req.file.buffer));
+    } else if (isJson) {
+      transactions = parseJsonUpload(text);
+    } else {
+      transactions = parseCsvUpload(text);
     }
 
-    const transactions = [];
-    const restocks = [];
-    let skippedRows = 0;
+    const storeId = "UP-" + Math.floor(Math.random() * 100000);
+    const fallbackName = req.file.originalname.replace(/\.[^.]+$/, "") || "Uploaded store";
+    const storeName = String(req.body.storeName || fallbackName).slice(0, 80);
 
-    for (const rawRow of records) {
-      const row = {};
-      for (const [key, value] of Object.entries(rawRow)) {
-        row[key.trim().toLowerCase()] = value == null ? "" : String(value).trim();
-      }
-
-      const date = parseCsvDate(row.date);
-      const upiAmount = toNumberOrNull(row.upi_amount);
-      const cashAmount = toNumberOrNull(row.cash_amount);
-      const upiTxnCount = toNumberOrNull(row.upi_txn_count);
-      const cashTxnCount = toNumberOrNull(row.cash_txn_count);
-      const restockValue = toNumberOrNull(row.restock_value) ?? 0;
-
-      const valid =
-        date !== null &&
-        upiAmount !== null && upiAmount >= 0 &&
-        cashAmount !== null && cashAmount >= 0 &&
-        upiTxnCount !== null && Number.isInteger(upiTxnCount) && upiTxnCount >= 0 &&
-        cashTxnCount !== null && Number.isInteger(cashTxnCount) && cashTxnCount >= 0 &&
-        restockValue >= 0;
-
-      if (!valid) {
-        skippedRows++;
-        continue;
-      }
-
-      const dateStr = formatDate(date);
-      transactions.push({
-        date: dateStr,
-        upiAmount,
-        cashAmount,
-        totalAmount: upiAmount + cashAmount,
-        upiTxnCount,
-        cashTxnCount,
-      });
-      if (restockValue > 0) {
-        restocks.push({ date: dateStr, restockValue });
-      }
-    }
-
-    const validRows = transactions.length;
-    if (validRows < MIN_VALID_ROWS) {
-      return res.status(422).json({ error: "Not enough valid data", validRows, skippedRows });
-    }
-
-    const storeId = crypto.randomUUID();
-    const storeName = req.body.storeName || "Uploaded Store";
     await Store.create({
       storeId,
       storeName,
       generatedAt: new Date(),
       transactions,
-      restocks,
+      restocks: [], // real exports carry no restock events
     });
 
-    res.status(201).json({ storeId, storeName, validRows, skippedRows });
+    res.json({ storeId, storeName, days: transactions.length, ...uploadStats });
   } catch (err) {
     next(err);
   }
@@ -194,6 +182,28 @@ app.get("/api/stores/:id", async (req, res, next) => {
   }
 });
 
+function scoreResponse(storeName, cached) {
+  return {
+    storeId: cached.storeId,
+    storeName,
+    avgDailySales: cached.avgDailySales,
+    avgMonthlyRevenue: cached.avgMonthlyRevenue,
+    ruleBasedScore: {
+      score: cached.score,
+      recommendation: cached.recommendation,
+      suggestedLoanRange: cached.suggestedLoanRange,
+      factors: cached.factors,
+    },
+    modelScore: {
+      score: cached.model.score,
+      recommendation: cached.model.recommendation,
+      suggestedLoanRange: cached.model.suggestedLoanRange,
+      factors: cached.model.factors,
+      note: MODEL_SCORE_NOTE,
+    },
+  };
+}
+
 app.get("/api/stores/:id/score", async (req, res, next) => {
   try {
     const store = await Store.findOne({ storeId: req.params.id });
@@ -203,44 +213,133 @@ app.get("/api/stores/:id/score", async (req, res, next) => {
     const cached = await StoreScore.findOne({ storeId: store.storeId });
     const cacheFresh =
       cached &&
+      cached.model &&
       cached.dataFingerprint === fingerprint &&
       Date.now() - new Date(cached.computedAt).getTime() < SCORE_CACHE_TTL_MS;
 
     if (cacheFresh) {
       return res.json({
-        storeId: cached.storeId,
-        storeName: store.storeName,
-        score: cached.score,
-        recommendation: cached.recommendation,
-        suggestedLoanRange: cached.suggestedLoanRange,
-        avgDailySales: cached.avgDailySales,
-        avgMonthlyRevenue: cached.avgMonthlyRevenue,
-        factors: cached.factors,
+        ...scoreResponse(store.storeName, cached),
+        latestAlert: cached.latestAlert || null,
       });
     }
 
     const result = scoreStore(store.toObject());
+    const modelResult = scoreWithModel(store.toObject());
+
     const doc = cached || new StoreScore({ storeId: store.storeId });
+
+    // Record history entry + generate alert if score dropped significantly
+    let alertText = null;
+    if (cached && cached.score != null) {
+      try {
+        alertText = await generateAlert(
+          store.storeName,
+          { score: cached.score, recommendation: cached.recommendation },
+          { score: result.score, recommendation: result.recommendation, factors: result.factors }
+        );
+      } catch (err) {
+        // Alert generation is a nicety, not part of the score. A Groq
+        // timeout/rate-limit must not fail the underwriting response.
+        console.error(`Alert generation failed for ${store.storeName}:`, err.message);
+        alertText = null;
+      }
+    }
+
+    doc.history = doc.history || [];
+    doc.history.push({
+      score: result.score,
+      recommendation: result.recommendation,
+      computedAt: new Date(),
+      alertGenerated: alertText || null,
+    });
+    // Keep history trimmed to last 30 entries
+    if (doc.history.length > 30) doc.history = doc.history.slice(-30);
+
+    doc.latestAlert = alertText || null;
     doc.score = result.score;
     doc.recommendation = result.recommendation;
     doc.suggestedLoanRange = result.suggestedLoanRange;
     doc.factors = result.factors;
     doc.avgDailySales = result.avgDailySales;
     doc.avgMonthlyRevenue = result.avgMonthlyRevenue;
+    doc.model = {
+      score: modelResult.score,
+      recommendation: modelResult.recommendation,
+      suggestedLoanRange: modelResult.suggestedLoanRange,
+      factors: modelResult.factors,
+      computedAt: new Date(),
+    };
     doc.dataFingerprint = fingerprint;
     doc.computedAt = new Date();
     await doc.save();
 
-    res.json(result);
+    res.json({
+      storeId: store.storeId,
+      storeName: store.storeName,
+      avgDailySales: result.avgDailySales,
+      avgMonthlyRevenue: result.avgMonthlyRevenue,
+      ruleBasedScore: {
+        score: result.score,
+        recommendation: result.recommendation,
+        suggestedLoanRange: result.suggestedLoanRange,
+        factors: result.factors,
+      },
+      modelScore: {
+        score: modelResult.score,
+        recommendation: modelResult.recommendation,
+        suggestedLoanRange: modelResult.suggestedLoanRange,
+        factors: modelResult.factors,
+        note: MODEL_SCORE_NOTE,
+      },
+      latestAlert: alertText || null,
+    });
   } catch (err) {
     next(err);
+  }
+});
+
+app.get("/api/stores/:id/narrative", async (req, res, next) => {
+  try {
+    const store = await Store.findOne({ storeId: req.params.id });
+    if (!store) return res.status(404).json({ error: "Store not found" });
+
+    const cached = await StoreScore.findOne({ storeId: req.params.id });
+    if (!cached)
+      return res
+        .status(400)
+        .json({ error: "Score not computed yet — call /score first." });
+
+    const scoreData = {
+      avgDailySales: cached.avgDailySales,
+      avgMonthlyRevenue: cached.avgMonthlyRevenue,
+      ruleBasedScore: {
+        score: cached.score,
+        recommendation: cached.recommendation,
+        suggestedLoanRange: cached.suggestedLoanRange,
+        factors: cached.factors,
+      },
+      modelScore: {
+        score: cached.model.score,
+        recommendation: cached.model.recommendation,
+        suggestedLoanRange: cached.model.suggestedLoanRange,
+        factors: cached.model.factors,
+      },
+    };
+
+    await streamNarrative(store.storeName, scoreData, res);
+  } catch (err) {
+    if (!res.headersSent) next(err);
   }
 });
 
 app.use((err, _req, res, _next) => {
   if (err instanceof multer.MulterError) {
     const status = err.code === "LIMIT_FILE_SIZE" ? 413 : 400;
-    return res.status(status).json({ error: `Upload error: ${err.message}` });
+    return res.status(status).json({ error: `Upload rejected: ${err.message}` });
+  }
+  if (err instanceof UploadError || err.expose) {
+    return res.status(err.status || 400).json({ error: err.message });
   }
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
@@ -249,6 +348,11 @@ app.use((err, _req, res, _next) => {
 async function main() {
   await mongoose.connect(MONGO_URI);
   await seedDefaultStores();
+  const summary = trainModel();
+  console.log(
+    `ML score model trained on ${summary.trainingRows} synthetic stores ` +
+      `(held-out accuracy ${(summary.accuracy * 100).toFixed(1)}%)`
+  );
   app.listen(PORT, () => {
     console.log(`KiranaLens API running on http://localhost:${PORT}`);
   });
