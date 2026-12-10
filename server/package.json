@@ -15,7 +15,7 @@
     "groq-sdk": "^1.6.0",
     "ml-logistic-regression": "^2.0.0",
     "ml-matrix": "^6.15.0",
-    "mongoose": "^8.5.0",
+    "mongoose": "^9.13.4",
     "multer": "^2.2.0",
     "pdfjs-dist": "^6.2.108"
   }
