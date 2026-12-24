@@ -13,17 +13,31 @@ function toNumber(value, field) {
   return n;
 }
 
+// Rows are sorted by this text, so every date becomes YYYY-MM-DD. Numeric dates
+// are day first, as in the Google Pay normalizer.
+function toIsoDay(value) {
+  const text = String(value).trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?!\d)/.exec(text);
+  const dmy = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text);
+  const iso = m ? m[0] : dmy && `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+  const day = new Date(`${iso}T00:00:00Z`);
+  if (!iso || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== iso) {
+    throw new UploadError(400, `Unrecognised date ${JSON.stringify(value)}. Use YYYY-MM-DD or DD/MM/YYYY.`);
+  }
+  return iso;
+}
+
 // Validates one already-normalized daily row and fills defaults.
 export function validateDailyRow(row) {
   for (const field of REQUIRED_FIELDS) {
-    if (row[field] === undefined || row[field] === null || row[field] === "") {
+    if ((row?.[field] ?? "") === "") {
       throw new UploadError(400, `Missing required field "${field}"`);
     }
   }
   const upiAmount = Math.max(0, toNumber(row.upiAmount, "upiAmount"));
   const cashAmount = Math.max(0, toNumber(row.cashAmount, "cashAmount"));
   return {
-    date: String(row.date),
+    date: toIsoDay(row.date),
     upiAmount,
     cashAmount,
     totalAmount: upiAmount + cashAmount,

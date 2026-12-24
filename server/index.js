@@ -1,5 +1,4 @@
 import "dotenv/config";
-import path from "node:path";
 import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
@@ -28,9 +27,14 @@ app.use(express.json());
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const clientPath = join(__dirname, "../client");
 app.use(express.static(clientPath));
-app.use(express.static(path.join(process.cwd(), "..")));
+// Only this one file: serving the parent folder exposes the server source, or the whole container.
+app.get("/sample_merchant.csv", (_req, res, next) =>
+  res.download(join(__dirname, "../sample_merchant.csv"), (err) => err && next(err))
+);
 
 const SCORE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+const MAX_GENERATED_DAYS = 3650; // 10 years; more only blocks the server
 
 const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/kiranalens";
 const PORT = process.env.PORT || 4000;
@@ -76,6 +80,10 @@ app.get("/api/stores", async (_req, res, next) => {
 
 app.post("/api/stores/generate", async (req, res, next) => {
   try {
+    const days = Number(req.body?.days ?? 270);
+    if (!(days >= 1 && days <= MAX_GENERATED_DAYS)) {
+      throw new UploadError(400, `days must be between 1 and ${MAX_GENERATED_DAYS}`);
+    }
     const data = generateStoreData(req.body || {});
     await Store.create({
       storeId: data.storeId,
@@ -97,7 +105,7 @@ function parseJsonUpload(text) {
   } catch {
     throw new UploadError(400, "Invalid JSON in uploaded file");
   }
-  const rows = Array.isArray(parsed) ? parsed : parsed.transactions;
+  const rows = Array.isArray(parsed) ? parsed : parsed?.transactions;
   if (!Array.isArray(rows)) {
     throw new UploadError(400, 'JSON upload must be an array of daily rows or {"transactions": [...]}');
   }
@@ -255,7 +263,12 @@ app.get("/api/stores/:id/score", async (req, res, next) => {
     };
     doc.dataFingerprint = fingerprint;
     doc.computedAt = new Date();
-    await doc.save();
+    try {
+      await doc.save();
+    } catch (err) {
+      // Another first request for this store saved the same score a moment ago.
+      if (err.code !== 11000) throw err;
+    }
 
     res.json({
       ...scoreResponse(store.storeName, doc),

@@ -303,6 +303,8 @@ function Dashboard() {
 
   function renderMarkdown(text) {
     return text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
       .replace(/^## (.+)$/gm, "<h2>$1</h2>")
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/^(\d+\.)/gm, "<br/>$1");
@@ -508,7 +510,7 @@ function Dashboard() {
           </div>
 
           <div className="helper">
-            <a href="http://localhost:4000/sample_merchant.csv" download>
+            <a href={API.replace("/api", "/sample_merchant.csv")} download>
               Download a sample CSV to test the upload
             </a>
           </div>
